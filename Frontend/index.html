@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AgriRent Demo (Auth + Booking)</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 18px; }
+    .card { border:1px solid #ddd; padding:12px; margin:8px; border-radius:6px; }
+    .top { display:flex; gap:12px; align-items:center; }
+    .overlay { position:fixed; left:0; right:0; top:0; bottom:0; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; }
+    .modal { background:white; padding:18px; border-radius:8px; width:320px; max-width:96%; box-sizing:border-box; }
+    input[type=date], input[type=number], input[type=text], input[type=password], input[type=email] { width:100%; padding:6px; margin-top:6px; box-sizing:border-box; }
+    button { margin-top:8px; padding:8px 12px; cursor:pointer; }
+    .muted { color:#666; font-size:0.9rem; }
+    #list { margin-top:8px; display:flex; flex-wrap:wrap; gap:8px; }
+    .card { width:300px; box-sizing:border-box; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h2 style="margin:0">AgriRent</h2>
+    <div id="authArea" style="margin-left:auto"></div>
+  </div>
+
+  <h3>Equipment</h3>
+  <div id="list" aria-live="polite"></div>
+
+  <!-- booking / auth modal container -->
+  <div id="modalContainer" class="hidden" tabindex="-1" aria-hidden="true"></div>
+
+<script>
+/* === Configuration === */
+const API_BASE = 'http://localhost:5000';
+
+/* === Small utilities === */
+function getToken() { return localStorage.getItem('agrirent_token'); }
+function setToken(token) { if (token) localStorage.setItem('agrirent_token', token); else localStorage.removeItem('agrirent_token'); }
+
+// Escape HTML to avoid XSS when inserting server strings
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Helper to create elements quickly
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.keys(props).forEach(k => {
+    if (k === 'class') node.className = props[k];
+    else if (k === 'html') node.innerHTML = props[k];
+    else node.setAttribute(k, props[k]);
+  });
+  children.flat().forEach(child => {
+    if (typeof child === 'string') node.appendChild(document.createTextNode(child));
+    else if (child instanceof Node) node.appendChild(child);
+  });
+  return node;
+}
+
+/* === Modal helpers === */
+const modalContainer = document.getElementById('modalContainer');
+
+function openModal(contentNode) {
+  modalContainer.innerHTML = '';
+  modalContainer.classList.remove('hidden');
+  modalContainer.style.display = 'block';
+  const overlay = el('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true' });
+  overlay.addEventListener('click', closeModal);
+  const modal = el('div', { class: 'modal' });
+  modal.addEventListener('click', e => e.stopPropagation());
+  modal.appendChild(contentNode);
+  overlay.appendChild(modal);
+  modalContainer.appendChild(overlay);
+  modalContainer.focus();
+}
+
+function closeModal() {
+  modalContainer.innerHTML = '';
+  modalContainer.classList.add('hidden');
+  modalContainer.style.display = 'none';
+}
+
+/* === Auth area === */
+const authArea = document.getElementById('authArea');
+
+async function loadAuthArea() {
+  authArea.innerHTML = '';
+  const token = getToken();
+  if (!token) {
+    const loginBtn = el('button', {}, 'Login');
+    loginBtn.addEventListener('click', showLogin);
+
+    const regBtn = el('button', {}, 'Register');
+    regBtn.addEventListener('click', showRegister);
+
+    authArea.appendChild(loginBtn);
+    authArea.appendChild(regBtn);
+    return;
+  }
+
+  // try to fetch profile
+  try {
+    const res = await fetch(`${API_BASE}/api/me`, { headers: { Authorization: 'Bearer ' + token } });
+    if (!res.ok) {
+      setToken(null);
+      return loadAuthArea();
+    }
+    const json = await res.json();
+    const nameSpan = el('span', {}, `Hi, ${escapeHtml(json.full_name || 'User')}`);
+    const logoutBtn = el('button', {}, 'Logout');
+    logoutBtn.addEventListener('click', () => {
+      setToken(null);
+      loadAuthArea();
+    });
+    authArea.appendChild(nameSpan);
+    authArea.appendChild(logoutBtn);
+  } catch (err) {
+    console.error('Auth area load error', err);
+    setToken(null);
+    loadAuthArea();
+  }
+}
+
+/* === Register / Login forms === */
+function showRegister() {
+  const container = el('div', {},
+    el('h3', {}, 'Register'),
+    el('label', {}, 'Name', el('br'), el('input', { type: 'text', id: 'reg_full_name' })),
+    el('label', {}, 'Email', el('br'), el('input', { type: 'email', id: 'reg_email' })),
+    el('label', {}, 'Password', el('br'), el('input', { type: 'password', id: 'reg_password' })),
+    el('label', {}, 'Phone', el('br'), el('input', { type: 'text', id: 'reg_phone' })),
+    el('label', {}, 'Location', el('br'), el('input', { type: 'text', id: 'reg_location' })),
+    el('div', { style: 'text-align:right; margin-top:8px' },
+      el('button', { id: 'regSubmit' }, 'Register'),
+      el('button', { id: 'regCancel' }, 'Cancel')
+    ),
+    el('div', { id: 'regMsg', style: 'margin-top:8px' })
+  );
+
+  openModal(container);
+
+  document.getElementById('regCancel').addEventListener('click', closeModal);
+  document.getElementById('regSubmit').addEventListener('click', async () => {
+    const payload = {
+      full_name: document.getElementById('reg_full_name').value,
+      email: document.getElementById('reg_email').value,
+      password: document.getElementById('reg_password').value,
+      phone: document.getElementById('reg_phone').value,
+      location: document.getElementById('reg_location').value
+    };
+    const msg = document.getElementById('regMsg');
+    msg.textContent = 'Registering...';
+    try {
+      const res = await fetch(`${API_BASE}/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const text = await res.text();
+      if (!res.ok) throw new Error(text);
+      const json = JSON.parse(text);
+      setToken(json.token);
+      msg.style.color = 'green';
+      msg.textContent = 'Registered and logged in.';
+      setTimeout(() => { closeModal(); loadAuthArea(); }, 700);
+    } catch (err) {
+      msg.style.color = 'red';
+      msg.textContent = 'Register failed: ' + (err.message || err);
+      console.error(err);
+    }
+  });
+}
+
+function showLogin() {
+  const container = el('div', {},
+    el('h3', {}, 'Login'),
+    el('label', {}, 'Email', el('br'), el('input', { type: 'email', id: 'login_email' })),
+    el('label', {}, 'Password', el('br'), el('input', { type: 'password', id: 'login_password' })),
+    el('div', { style: 'text-align:right; margin-top:8px' },
+      el('button', { id: 'loginSubmit' }, 'Login'),
+      el('button', { id: 'loginCancel' }, 'Cancel')
+    ),
+    el('div', { id: 'loginMsg', style: 'margin-top:8px' })
+  );
+
+  openModal(container);
+
+  document.getElementById('loginCancel').addEventListener('click', closeModal);
+  document.getElementById('loginSubmit').addEventListener('click', async () => {
+    const payload = {
+      email: document.getElementById('login_email').value,
+      password: document.getElementById('login_password').value
+    };
+    const msg = document.getElementById('loginMsg');
+    msg.textContent = 'Logging in...';
+    try {
+      const res = await fetch(`${API_BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const text = await res.text();
+      if (!res.ok) throw new Error(text);
+      const json = JSON.parse(text);
+      setToken(json.token);
+      msg.style.color = 'green';
+      msg.textContent = 'Logged in.';
+      setTimeout(() => { closeModal(); loadAuthArea(); }, 600);
+    } catch (err) {
+      msg.style.color = 'red';
+      msg.textContent = 'Login failed: ' + (err.message || err);
+      console.error(err);
+    }
+  });
+}
+
+/* === Equipment listing and booking === */
+const listEl = document.getElementById('list');
+
+async function loadEquipment() {
+  listEl.innerHTML = '';
+  try {
+    const res = await fetch(`${API_BASE}/api/equipment`);
+    if (!res.ok) throw new Error('Failed to fetch equipment: ' + res.status);
+    const items = await res.json();
+    if (!Array.isArray(items) || items.length === 0) {
+      listEl.appendChild(el('div', {}, el('p', { class: 'muted' }, 'No equipment found.')));
+      return;
+    }
+    items.forEach(it => {
+      const card = el('div', { class: 'card' },
+        el('h4', {}, escapeHtml(it.name || 'Unnamed')),
+        el('p', { class: 'muted' }, `₹${it.price_per_day || 0}/day — ${escapeHtml(it.condition_status || '')}`),
+        el('p', {}, escapeHtml(it.description || '')),
+        el('p', {}, 'Available: ' + (it.available ? 'Yes' : 'No')),
+      );
+      const bookBtn = el('button', {}, 'Book');
+      bookBtn.disabled = !it.available;
+      bookBtn.addEventListener('click', () => openBookingModal(it));
+      card.appendChild(bookBtn);
+      listEl.appendChild(card);
+    });
+  } catch (err) {
+    console.error(err);
+    listEl.appendChild(el('div', {}, el('p', { class: 'muted' }, 'Failed to load equipment. Check console.')));
+  }
+}
+
+function openBookingModal(item) {
+  const token = getToken();
+  if (!token) {
+    showLogin();
+    return;
+  }
+
+  const container = el('div', {},
+    el('h3', {}, 'Book ' + escapeHtml(item.name || '')),
+    el('label', {}, 'Start date', el('br'), el('input', { type: 'date', id: 'b_start' })),
+    el('label', {}, 'End date', el('br'), el('input', { type: 'date', id: 'b_end' })),
+    el('label', {}, 'Total cost', el('br'), el('input', { type: 'number', id: 'b_cost', value: item.price_per_day || 0 })),
+    el('div', { style: 'text-align:right; margin-top:8px' },
+      el('button', { id: 'bookConfirm' }, 'Confirm'),
+      el('button', { id: 'bookCancel' }, 'Cancel')
+    ),
+    el('div', { id: 'bookMsg', style: 'margin-top:8px' })
+  );
+
+  openModal(container);
+
+  document.getElementById('bookCancel').addEventListener('click', closeModal);
+  document.getElementById('bookConfirm').addEventListener('click', async () => {
+    const start_date = document.getElementById('b_start').value;
+    const end_date = document.getElementById('b_end').value;
+    const total_cost = Number(document.getElementById('b_cost').value || 0);
+    const msg = document.getElementById('bookMsg');
+    if (!start_date || !end_date || !total_cost) {
+      msg.style.color = 'red';
+      msg.textContent = 'Please fill all fields.';
+      return;
+    }
+    msg.style.color = '#000';
+    msg.textContent = 'Booking...';
+    try {
+      const res = await fetch(`${API_BASE}/api/rentals`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + getToken()
+        },
+        body: JSON.stringify({
+          equipment_id: item.equipment_id,
+          start_date,
+          end_date,
+          total_cost
+        })
+      });
+      const text = await res.text();
+      if (!res.ok) throw new Error(text);
+      const json = JSON.parse(text);
+      msg.style.color = 'green';
+      msg.textContent = 'Booked! rental_id: ' + (json.rental_id || '');
+      setTimeout(() => { closeModal(); loadEquipment(); }, 700);
+    } catch (err) {
+      msg.style.color = 'red';
+      msg.textContent = 'Booking failed: ' + (err.message || err);
+      console.error(err);
+    }
+  });
+}
+
+/* === Initialization === */
+document.addEventListener('DOMContentLoaded', () => {
+  loadAuthArea();
+  loadEquipment();
+});
+</script>
+</body>
+</html>
